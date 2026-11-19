@@ -1,0 +1,19 @@
+# The app-only image (the app written at its partition offset) keeps the settings and the
+# HTTPS certificate on a PowerMate running `base` or a later release of this line. That
+# holds only while the bootloader, the partition table and the flash layout match what
+# `base` shipped: the release workflow compares each build with the values below, prints
+# its own, and stops when one differs.
+#
+# - table differs (partitions.csv, the partition table offset, or flash_args: an image or
+#   flash option added or changed): the release needs the full image. Set base to its
+#   version (vX.Y.Z, without -rcN) and both values to the printed ones.
+# - bootloader differs (its build date is ignored): an ESP-IDF update alone may keep base,
+#   because a bootloader starts apps from a newer ESP-IDF; boot the new app on the base
+#   release's bootloader on the bench first, then set bootloader only. A bootloader or
+#   flash option changed in sdkconfig.defaults needs a new base.
+# - A release whose app cannot read the settings or the HTTPS certificate that earlier
+#   releases since base stored also needs a new base, though both values stay the same.
+#   Going back to an older release always takes the full image.
+base=v1.5.0
+table=d22f096349ef9bfd3d26ea3ebe66de60311be0919a33e9bfde815d94b3f6f968
+bootloader=e5bcc3342abd068586328e8ea84ff94afeb930a0b352e32046f2ffa351c80ba9

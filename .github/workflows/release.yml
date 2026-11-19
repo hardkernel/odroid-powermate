@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 # Builds a release for every pushed version tag (v1.5.1, v2.0.0-rc1, ...): the
-# merged firmware image from `powermate_gen_single_bin` and PMTUI for desktops and
-# SBCs, published on the tag's GitHub release. Push each tag on its own
+# merged and app-only firmware images from `powermate_gen_single_bin` and PMTUI for
+# desktops and SBCs, published on the tag's GitHub release. Push each tag on its own
 # (`git push origin v1.5.1`); GitHub starts no run when more than three tags are
 # pushed at once. A tag without a run (pushed before this file existed, or missed)
 # is released from the Actions tab, choosing the branch of its line (v1.x or
@@ -52,6 +52,7 @@ jobs:
     container: espressif/idf:v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
     outputs:
       notes_start: ${{ steps.prev.outputs.tag }}
+      app_only_base: ${{ steps.base.outputs.base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,23 +95,71 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends nanopb protobuf-compiler
 
-      - name: Build the merged firmware image
+      - name: Build the firmware images
         shell: bash
         run: |
           . "$IDF_PATH/export.sh"
           idf.py build powermate_gen_single_bin
 
-      - name: Check the image is named after the tag
+      # The app-only image is named after the app partition offset it is written at,
+      # over the app part of the merged image. Trees from before the app-only image
+      # build the merged image alone.
+      - name: Check the images are named after the tag
         shell: bash
         run: |
           shopt -s nullglob
           bins=(build/powermate-*.bin)
-          want="build/powermate-$TAG-$(git rev-parse --short HEAD).bin"
-          if [ "${#bins[@]}" -ne 1 ] || [ "${bins[0]}" != "$want" ]; then
-            echo "::error::expected $want, found: ${bins[*]}"
+          full="build/powermate-$TAG-$(git rev-parse --short HEAD).bin"
+          want=("$full")
+          if grep -q powermate_app_bin cmake/gen_powermate_bin.cmake; then
+            # The app is the one flash_args entry outside a subdirectory.
+            read -r off name < <(awk 'NF == 2 && $2 !~ /\// { print $1, $2 }' build/flash_args)
+            app="${full%.bin}-app-$off.bin"
+            want+=("$app")
+          fi
+          for f in "${want[@]}"; do
+            if [ ! -f "$f" ] || [ "${#bins[@]}" -ne "${#want[@]}" ]; then
+              echo "::error::expected ${want[*]}, found: ${bins[*]}"
+              exit 1
+            fi
+          done
+          # From the app offset on, the merged image is the app and nothing else: an
+          # image flashed after the app would be missing from an app-only update.
+          if [ "${#want[@]}" -eq 2 ] && { ! cmp -s "build/$name" "$app" ||
+            [ "$(tail -c +$((off + 1)) "$full" | sha256sum)" != "$(sha256sum < "$app")" ]; }; then
+            echo "::error::$full from $off on is not $app"
             exit 1
           fi
-          echo "Merged image: $want"
+          printf 'Image: %s\n' "${want[@]}"
+
+      # The app-only image keeps the settings and the certificate only on a PowerMate
+      # whose bootloader, partition table and flash layout match the release named in
+      # .github/app-only-base; that file says what to do when this step stops.
+      - name: Check the boot layout against the app-only base
+        id: base
+        shell: bash
+        run: |
+          f=.github/app-only-base
+          if [ ! -f "$f" ]; then echo "No $f: the notes get no update line"; exit 0; fi
+          base=$(sed -n 's/^base=//p' "$f")
+          bl=build/bootloader/bootloader.bin
+          n=$(stat -c %s "$bl")
+          # The bootloader without its build date (0x48-0x5F) and without the
+          # checksum and SHA-256 at its end, which cover that date.
+          bootloader=$({ head -c 72 "$bl"; head -c 24 /dev/zero; head -c $((n - 33)) "$bl" | tail -c +97; } |
+            sha256sum | cut -d' ' -f1)
+          table=$(cat build/partition_table/partition-table.bin build/flash_args | sha256sum | cut -d' ' -f1)
+          printf 'This build: table=%s\n            bootloader=%s\n' "$table" "$bootloader"
+          if [[ ! $base =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+            [ "$(printf '%s\n' "$base" "${TAG%%-*}" | sort -V | head -n 1)" != "$base" ]; then
+            echo "::error::$f: base '$base' is not a vX.Y.Z at or before $TAG"
+            exit 1
+          fi
+          bad=0
+          grep -qx "table=$table" "$f" || { echo "::error::partition table or flash_args differ from $base: see $f"; bad=1; }
+          grep -qx "bootloader=$bootloader" "$f" || { echo "::error::bootloader differs from $base: see $f"; bad=1; }
+          [ "$bad" -eq 0 ] || exit 1
+          echo "base=$base" >> "$GITHUB_OUTPUT"
 
       - name: Collect the licenses
         shell: bash
@@ -237,6 +286,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NOTES_START: ${{ needs.firmware.outputs.notes_start }}
+          APP_ONLY_BASE: ${{ needs.firmware.outputs.app_only_base }}
         shell: bash
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
@@ -260,4 +310,25 @@ jobs:
             sed 's|^refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
           if [ "$TAG" = "$highest" ]; then flags+=(--latest); else flags+=(--latest=false); fi
           [ -z "$NOTES_START" ] || flags+=(--notes-start-tag "$NOTES_START")
+          # Put before the generated notes. Set only when the release is created: a
+          # re-run above keeps the notes.
+          apps=(dist/powermate-*-app-0x*.bin)
+          if [ -n "$APP_ONLY_BASE" ] && [ -f "${apps[0]}" ]; then
+            app=${apps[0]#dist/}
+            off=${app##*-app-}
+            off=${off%.bin}
+            full=${app%-app-*}.bin
+            who="$APP_ONLY_BASE or a later release up to $TAG"
+            # A release that starts its base (or an rc of it) only replaces itself.
+            [ "${TAG%%-*}" != "$APP_ONLY_BASE" ] || who=$TAG
+            # The same command as the wiki's, so both guides read alike.
+            cmd="esptool.exe -p COM6 --chip esp32c3 -b 460800 --before default_reset --after hard_reset write_flash --flash_mode dio --flash_size 4MB --flash_freq 80m"
+            notes="**Updating:** on a PowerMate running $who, write the app-only image; this keeps the settings and the HTTPS certificate:"
+            notes+=$'\n\n```\n'"$cmd $off $app"$'\n```\n\n'
+            notes+="Otherwise, including on a PowerMate running a release newer than $TAG, write the full image; this resets the settings and creates a new certificate:"
+            notes+=$'\n\n```\n'"$cmd 0x0 $full"$'\n```\n\n'
+            notes+="Use the COM port Device Manager shows; on Linux and macOS, run the same command as \`esptool.py\` with the PowerMate's port (\`/dev/ttyACM0\`)."
+            notes+=" See [Updating from a release](https://github.com/$GH_REPO/blob/$TAG/README.md#updating-from-a-release)."
+            flags+=(--notes "$notes")
+          fi
           gh release create "$TAG" dist/* --verify-tag --title "$TAG" --generate-notes "${flags[@]}"
