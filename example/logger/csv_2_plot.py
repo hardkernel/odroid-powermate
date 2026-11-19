@@ -36,8 +36,14 @@ def plot_power_data(csv_path, output_path, plot_types, sources,
         window_size (int, optional): The window size for the filter in seconds.
     """
     try:
-        # Read the CSV file into a pandas DataFrame
-        df = pd.read_csv(csv_path, parse_dates=['timestamp'])
+        # Read the CSV file into a pandas DataFrame. Parse the timestamps as ISO 8601
+        # explicitly: older pmtui versions drop the fraction on a whole second, and a
+        # column that mixes "...:01Z" with "...:01.1Z" defeats parse_dates' inference.
+        df = pd.read_csv(csv_path)
+        try:
+            df['timestamp'] = pd.to_datetime(df['timestamp'], format='ISO8601', utc=True)
+        except ValueError:  # pandas < 2.0 has no format='ISO8601'
+            df['timestamp'] = pd.to_datetime(df['timestamp'], utc=True)
         print(f"Successfully loaded {len(df)} records from '{csv_path}'")
 
         if df.empty:
@@ -66,6 +72,7 @@ def plot_power_data(csv_path, output_path, plot_types, sources,
 
     # --- Calculate Average Interval ---
     avg_interval_s = 0
+    avg_interval_ms = 0
     if len(df) > 1:
         avg_interval = df['timestamp'].diff().mean()
         avg_interval_s = avg_interval.total_seconds()
@@ -141,6 +148,8 @@ def plot_power_data(csv_path, output_path, plot_types, sources,
                         if filter_type == 'savgol':
                             if window_samples % 2 == 0:
                                 window_samples += 1
+                            # The window must fit in the data: the largest odd length.
+                            window_samples = min(window_samples, len(df) - (1 - len(df) % 2))
                             if window_samples > 2:
                                 filtered_data = savgol_filter(df[col_name], window_samples, 2)
                                 filter_label = "Savitzky-Golay"
