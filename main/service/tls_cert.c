@@ -80,8 +80,10 @@ static esp_err_t store_write(const char* cert, const char* key, uint8_t source)
     memcpy(blob, cert, cert_len);
     memcpy(blob + cert_len, key, key_len);
 
+    // PURGE overwrites the replaced pair in flash; a plain READWRITE handle only marks it
+    // erased, which would leave the old private key readable until the page is reused.
     nvs_handle_t h;
-    esp_err_t err = nvs_open_from_partition(TLS_PARTITION, TLS_NAMESPACE, NVS_READWRITE, &h);
+    esp_err_t err = nvs_open_from_partition(TLS_PARTITION, TLS_NAMESPACE, NVS_READWRITE_PURGE, &h);
     if (err == ESP_OK)
     {
         err = nvs_set_blob(h, TLS_KEY_PAIR, blob, cert_len + key_len);
@@ -435,21 +437,99 @@ typedef struct
     const char* reason;
 } install_args_t;
 
+/**
+ * Appends the PEM block that starts at @p begin (its END line included, CRs dropped) to
+ * @p out and returns where the block ends in the input. Without an END line the rest of
+ * the input is taken, so mbedTLS reports the block as broken.
+ */
+static const char* copy_pem_block(const char* begin, const char* label, char** out)
+{
+    char end_line[48];
+    snprintf(end_line, sizeof(end_line), "-----END %s-----", label);
+    const char* end = strstr(begin, end_line);
+    end = end ? end + strlen(end_line) : begin + strlen(begin);
+    for (const char* p = begin; p < end; p++)
+        if (*p != '\r')
+            *(*out)++ = *p;
+    *(*out)++ = '\n';
+    return end;
+}
+
+/**
+ * Returns a heap copy of @p in that holds only the PEM blocks mbedTLS reads: every
+ * CERTIFICATE block for a chain, or the one private key block mbedTLS would pick, in its
+ * order (an "EC PARAMETERS" block from `openssl ecparam` is dropped). Text around the
+ * blocks, such as the `openssl x509 -text` dump, is not stored: it only took up space
+ * and could make a later replacement of the pair fail. Input without such a block is
+ * returned unchanged, so the check reports it as usual.
+ */
+static char* pem_only(const char* in, bool chain)
+{
+    static const char* const key_labels[] = {"RSA PRIVATE KEY", "EC PRIVATE KEY", "PRIVATE KEY",
+                                             "ENCRYPTED PRIVATE KEY"};
+    // Each block copied is followed by one newline the input may not have had.
+    size_t blocks = 1;
+    if (chain)
+        for (const char* p = in; (p = strstr(p, "-----BEGIN CERTIFICATE-----")); p++)
+            blocks++;
+    char* buf = malloc(strlen(in) + blocks + 1);
+    if (!buf)
+        return NULL;
+    char* out = buf;
+    if (chain)
+    {
+        const char* p = in;
+        const char* b;
+        while ((b = strstr(p, "-----BEGIN CERTIFICATE-----")))
+            p = copy_pem_block(b, "CERTIFICATE", &out);
+    }
+    else
+    {
+        for (size_t i = 0; i < sizeof(key_labels) / sizeof(key_labels[0]) && out == buf; i++)
+        {
+            char begin_line[48];
+            snprintf(begin_line, sizeof(begin_line), "-----BEGIN %s-----", key_labels[i]);
+            const char* b = strstr(in, begin_line);
+            if (b)
+                copy_pem_block(b, key_labels[i], &out);
+        }
+    }
+    if (out == buf)
+    {
+        strcpy(buf, in);
+        return buf;
+    }
+    *out = '\0';
+    return buf;
+}
+
 static esp_err_t install_job(void* arg)
 {
     install_args_t* a = arg;
-    size_t cert_len = strlen(a->cert) + 1, key_len = strlen(a->key) + 1;
-    if (cert_len > TLS_CERT_MAX_PEM || key_len > TLS_KEY_MAX_PEM)
+    char* cert = pem_only(a->cert, true);
+    char* key = pem_only(a->key, false);
+    esp_err_t err = ESP_OK;
+    if (!cert || !key)
+    {
+        a->reason = "out of memory while checking the certificate";
+        err = ESP_ERR_NO_MEM;
+    }
+    size_t cert_len = cert ? strlen(cert) + 1 : 0, key_len = key ? strlen(key) + 1 : 0;
+    if (err == ESP_OK && (cert_len > TLS_CERT_MAX_PEM || key_len > TLS_KEY_MAX_PEM))
     {
         a->reason = "certificate or key is too large";
-        return ESP_ERR_INVALID_SIZE;
+        err = ESP_ERR_INVALID_SIZE;
     }
-    esp_err_t check = check_pair(a->cert, cert_len, a->key, key_len, true, &a->reason);
-    if (check != ESP_OK)
-        return check;
-    esp_err_t err = store_write(a->cert, a->key, SOURCE_USER);
-    if (err != ESP_OK)
-        a->reason = "storing the certificate failed";
+    if (err == ESP_OK)
+        err = check_pair(cert, cert_len, key, key_len, true, &a->reason);
+    if (err == ESP_OK)
+    {
+        err = store_write(cert, key, SOURCE_USER);
+        if (err != ESP_OK)
+            a->reason = "storing the certificate failed";
+    }
+    free(cert);
+    wipe_free(key);
     return err;
 }
 
