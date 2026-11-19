@@ -98,9 +98,9 @@ to `http://`.
   EC is recommended: a new TLS connection takes ~0.7 s with EC and ~1.3 s with RSA on the ESP32-C3.
   A new certificate is served after the next reboot. Over plain HTTP the key is sent unencrypted,
   so upload it over HTTPS or on a trusted network.
-- The certificate is kept in its own `tls` partition after the app, so firmware updates (including
-  the merged `powermate-*.bin` image, which erases the settings) keep it. Erasing the whole flash
-  removes it, and a new self-signed one is created.
+- The certificate is kept in its own `tls` partition, so a settings reset and an app-only firmware
+  update keep it. The full `powermate-*.bin` image erases it along with the settings, as does
+  erasing the whole flash; a new self-signed one is then created.
 - Over HTTPS the device serves 6 connections (10 over HTTP), TLS 1.2 only. If the certificate
   cannot be loaded the device falls back to HTTP; the TLS tab then says HTTPS did not start,
   and the USB debug log says why.

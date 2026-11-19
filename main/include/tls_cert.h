@@ -11,9 +11,10 @@
 #include "cJSON.h"
 #include "esp_err.h"
 
-// The HTTPS certificate and private key live in their own NVS partition ("tls"), outside
-// the image that a firmware update writes, so the certificate a browser was told to trust
-// survives updates and settings resets.
+// The HTTPS certificate and private key live in their own NVS partition ("tls"), apart from
+// the settings, so the certificate a browser was told to trust survives settings resets and
+// app-only firmware updates. Writing the full image erases it, and a new self-signed
+// certificate is created at the next boot.
 
 #define TLS_CERT_MAX_PEM 8192 ///< Certificate chain, PEM
 #define TLS_KEY_MAX_PEM 4096  ///< Private key, PEM
