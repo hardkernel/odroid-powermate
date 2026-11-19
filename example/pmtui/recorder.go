@@ -13,6 +13,14 @@ import (
 	"time"
 )
 
+// Fixed-width times: RFC3339Nano drops the fraction on a whole second, and a column
+// that mixes "…:01Z" with "…:01.1Z" defeats pandas' format inference. The device
+// time has millisecond resolution, the same layout the web UI and logger.py write.
+const (
+	deviceTimeLayout = "2006-01-02T15:04:05.000Z07:00"
+	hostTimeLayout   = "2006-01-02T15:04:05.000000000Z07:00"
+)
+
 type recorder struct {
 	mu       sync.Mutex
 	file     *os.File
@@ -94,12 +102,12 @@ func (r *recorder) Write(sensor sensorData) error {
 	hostTimestamp := time.Now().UTC()
 	deviceTimestamp := ""
 	if sensor.TimestampMS > 0 {
-		deviceTimestamp = time.UnixMilli(int64(sensor.TimestampMS)).UTC().Format(time.RFC3339Nano)
+		deviceTimestamp = time.UnixMilli(int64(sensor.TimestampMS)).UTC().Format(deviceTimeLayout)
 	}
 
 	row := []string{
 		deviceTimestamp,
-		hostTimestamp.Format(time.RFC3339Nano),
+		hostTimestamp.Format(hostTimeLayout),
 		strconv.FormatUint(sensor.UptimeMS, 10),
 		formatFloat(sensor.VIN.Voltage),
 		formatFloat(sensor.VIN.Current),
