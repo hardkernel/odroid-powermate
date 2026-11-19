@@ -74,6 +74,51 @@ sudo apt install nodejs npm nanopb
     minicom -D /dev/ttyACM0 -b 115200
     ``` 
 
+## Updating from a release
+
+From v1.5.0 on, each GitHub release has two firmware images:
+
+| File | Write at | Settings and HTTPS certificate | For |
+|---|---|---|---|
+| `powermate-<tag>-<hash>-app-0x20000.bin` | `0x20000` | kept | a PowerMate running the release the notes name, or a later one up to `<tag>` |
+| `powermate-<tag>-<hash>.bin` | `0x0` | reset | any other PowerMate, and going back to an older release |
+
+The release notes start with that release, for example "on a PowerMate running v1.5.0 or a later
+release up to v1.5.1". The pmtui login screen lists the PowerMates on the network with their
+firmware version; the web UI shows it under the title after logging in, and the USB log prints it
+at boot.
+
+Write the image over USB with [esptool](https://github.com/espressif/esptool). On Windows, get
+`esptool.exe` from the [esptool releases](https://github.com/espressif/esptool/releases) and find
+the PowerMate's `COM` port in Device Manager. The two commands differ only in the address and the
+file:
+
+```bat
+:: App only: keeps Wi-Fi, the other settings and the HTTPS certificate
+esptool.exe -p COM6 --chip esp32c3 -b 460800 --before default_reset --after hard_reset write_flash --flash_mode dio --flash_size 4MB --flash_freq 80m 0x20000 powermate-v1.5.1-abc1234-app-0x20000.bin
+:: Full image: resets the settings and creates a new self-signed certificate
+esptool.exe -p COM6 --chip esp32c3 -b 460800 --before default_reset --after hard_reset write_flash --flash_mode dio --flash_size 4MB --flash_freq 80m 0x0 powermate-v1.5.1-abc1234.bin
+```
+
+On Linux and macOS, `pip install esptool` and run the same command as `esptool.py`, with the
+port the PowerMate shows up as:
+
+```bash
+esptool.py -p /dev/ttyACM0 --chip esp32c3 -b 460800 --before default_reset --after hard_reset write_flash --flash_mode dio --flash_size 4MB --flash_freq 80m 0x20000 powermate-v1.5.1-abc1234-app-0x20000.bin
+```
+
+- These commands work with esptool v4 and v5; v5 only warns that the option names now use `-`
+  instead of `_`. The flash options change nothing in the app-only image: esptool applies them
+  only to an image written at `0x0`.
+- esptool checks what it wrote ("Hash of data verified"). If a write stops halfway, run the
+  same command again.
+- Write the app-only image only at the address in its name; esptool does not check the address.
+  At `0x0` it overwrites the bootloader, the partition table and the settings, and the full image
+  has to be written to recover.
+- If esptool cannot connect, hold B, press R and release B to enter download mode, then run
+  it again. Press R afterwards if the PowerMate does not restart.
+- From a source checkout, `idf.py -p /dev/ttyACM0 app-flash` writes the app alone.
+
 ## Usage
 
 1.  After flashing, the ESP32 will either connect to the pre-configured Wi-Fi network or start an Access Point (APSTA).
