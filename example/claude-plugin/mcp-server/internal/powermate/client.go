@@ -181,7 +181,8 @@ func (c *Client) unresolve() {
 
 // resolve finds out once whether the device serves HTTP or HTTPS: a GET without
 // credentials that is not followed. With HTTPS on, the device's port 80 answers every
-// GET with a redirect to https://; only one to the same host is accepted.
+// GET with a redirect to https://; only one to the same host is accepted. With a pin,
+// plain HTTP is refused: the password would go out in clear to whatever answers.
 func (c *Client) resolve(ctx context.Context) error {
 	if c.isResolved() {
 		return nil
@@ -215,6 +216,8 @@ func (c *Client) resolve(ctx context.Context) error {
 		}
 		base.Scheme = "https"
 		base.Host = location.Host
+	} else if c.pin != "" {
+		return &PlainHTTPError{Host: base.Host}
 	}
 	c.urlMu.Lock()
 	c.baseURL = &base
@@ -226,10 +229,16 @@ func (c *Client) resolve(ctx context.Context) error {
 // explain adds what to do to errors that have a likely cause on the PowerMate side.
 func (c *Client) explain(err error) error {
 	var certErr *CertError
-	if err == nil || errors.As(err, &certErr) {
+	var plainErr *PlainHTTPError
+	if err == nil || errors.As(err, &certErr) || errors.As(err, &plainErr) {
 		return err
 	}
 	if base := c.base(); base.Scheme == "https" && strings.Contains(err.Error(), "connection refused") {
+		if c.pin != "" {
+			return fmt.Errorf("%w (nothing answers HTTPS at %s: if HTTPS was turned off on the PowerMate, "+
+				"reconnect to %s without https://; its certificate is pinned, so plain HTTP is refused "+
+				"until the pin is forgotten)", err, base.Host, base.Hostname())
+		}
 		return fmt.Errorf("%w (nothing answers HTTPS at %s: if HTTPS was turned off on the PowerMate, use http://%s)",
 			err, base.Host, base.Hostname())
 	}

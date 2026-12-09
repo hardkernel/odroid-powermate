@@ -141,6 +141,57 @@ func TestResolveHTTPS(t *testing.T) {
 	}
 }
 
+// A pinned PowerMate that answers over plain HTTP (HTTPS turned off, settings reset, or
+// another machine at its address) gets only the credential-free probe, with or without
+// http:// in the address.
+func TestPinRefusesPlainHTTP(t *testing.T) {
+	var requests, secrets atomic.Int32
+	device := fakeDevice(&requests)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/version" || r.Header.Get("Authorization") != "" {
+			secrets.Add(1)
+		}
+		device.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	for _, host := range []string{srv.URL, strings.TrimPrefix(srv.URL, "http://")} {
+		c, err := NewClient(host, "admin", "secret", nil, strings.Repeat("ab", 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.GetVersion(ctx(t))
+		var plainErr *PlainHTTPError
+		if !errors.As(err, &plainErr) {
+			t.Fatalf("%s: got %v, want a PlainHTTPError", host, err)
+		}
+		if err := c.refreshToken(ctx(t), ""); !errors.As(err, &plainErr) {
+			t.Fatalf("%s: login got %v, want a PlainHTTPError", host, err)
+		}
+		if _, _, err := c.dialWebSocket(ctx(t), "/ws", "t0k3n"); !errors.As(err, &plainErr) {
+			t.Fatalf("%s: WebSocket got %v, want a PlainHTTPError", host, err)
+		}
+	}
+	if n := secrets.Load(); n != 0 {
+		t.Fatalf("%d requests with credentials or to other paths reached the plain HTTP server", n)
+	}
+}
+
+// Without a pin, a PowerMate with HTTPS off is used over plain HTTP as before.
+func TestPlainHTTPWithoutPin(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(fakeDevice(&requests))
+	defer srv.Close()
+
+	c, err := NewClient(strings.TrimPrefix(srv.URL, "http://"), "admin", "secret", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := c.GetVersion(ctx(t)); err != nil || v.Version != "v-test" {
+		t.Fatalf("got %+v, %v", v, err)
+	}
+}
+
 func TestResolveRefusesOtherHost(t *testing.T) {
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://elsewhere.example/", http.StatusTemporaryRedirect)

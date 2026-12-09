@@ -178,7 +178,8 @@ func (t *tools) settings(ctx context.Context, _ *mcp.CallToolRequest, _ statusIn
 
 type connectIn struct {
 	Host           string `json:"host" jsonschema:"PowerMate IP address or host name (http:// or https:// optional; found automatically)"`
-	TLSFingerprint string `json:"tls_fingerprint,omitempty" jsonschema:"optional: SHA-256 fingerprint of the PowerMate's HTTPS certificate (Settings > TLS); when given, any other certificate is refused. Only when the user asks for it"`
+	TLSFingerprint string `json:"tls_fingerprint,omitempty" jsonschema:"optional: SHA-256 fingerprint of the PowerMate's HTTPS certificate (Settings > TLS); when given, any other certificate and plain HTTP are refused. Only when the user asks for it"`
+	Forget         bool   `json:"forget_tls_fingerprint,omitempty" jsonschema:"remove the fingerprint pinned for this PowerMate before connecting, e.g. after HTTPS was turned off or its settings were reset. Only when the user confirms it"`
 	Save           *bool  `json:"save,omitempty" jsonschema:"remember for the next session (default true)"`
 }
 
@@ -192,13 +193,25 @@ type connectOut struct {
 func (t *tools) connect(ctx context.Context, _ *mcp.CallToolRequest, in connectIn) (*mcp.CallToolResult, connectOut, error) {
 	prev, source := t.m.hostInfo()
 	save := in.Save == nil || *in.Save
-	version, err := t.m.connect(ctx, strings.TrimSpace(in.Host), in.TLSFingerprint, save)
+	version, err := t.m.connect(ctx, strings.TrimSpace(in.Host), in.TLSFingerprint, save, in.Forget)
 	var certErr *powermate.CertError
 	if errors.As(err, &certErr) {
 		// A pinned certificate changed: never replace the pin on the agent's own judgement.
 		return nil, connectOut{Previous: prev}, fmt.Errorf("%w. Tell the user; if they confirm the PowerMate got a "+
 			"new certificate (Settings > TLS shows its SHA-256), call powermate_connect again with tls_fingerprint=%q",
 			certErr, powermate.FormatFingerprint(certErr.Fingerprint))
+	}
+	var plainErr *powermate.PlainHTTPError
+	if errors.As(err, &plainErr) && in.TLSFingerprint != "" {
+		return nil, connectOut{Previous: prev}, fmt.Errorf("%w. HTTPS is off on this PowerMate, so there is no "+
+			"certificate to pin: tell the user to turn HTTPS on in its web UI first, or call powermate_connect "+
+			"without tls_fingerprint to use plain HTTP", plainErr)
+	}
+	if errors.As(err, &plainErr) {
+		// Never drop a pin on the agent's own judgement either.
+		return nil, connectOut{Previous: prev}, fmt.Errorf("%w. Tell the user; if they confirm HTTPS was turned off "+
+			"on purpose or the PowerMate's settings were reset, call powermate_connect again with "+
+			"forget_tls_fingerprint=true to use plain HTTP", plainErr)
 	}
 	if err != nil {
 		return nil, connectOut{Previous: prev}, err
@@ -431,7 +444,7 @@ func (t *tools) network(ctx context.Context, _ *mcp.CallToolRequest, in networkI
 	if in.Mode == "static" && (in.SwitchHost == nil || *in.SwitchHost) && hostKey(host) == ipOf(cur) && in.IP != hostKey(host) {
 		time.Sleep(2 * time.Second)
 		// Same device, same certificate: keep its pin for the new address.
-		if v, err := t.m.connect(ctx, in.IP, t.m.current().client.Pin(), true); err == nil {
+		if v, err := t.m.connect(ctx, in.IP, t.m.current().client.Pin(), true, false); err == nil {
 			out.Notes = append(out.Notes, "Tools now use "+in.IP+" (firmware "+v+").")
 		} else {
 			out.Warnings = append(out.Warnings, "could not reach the new address yet: "+err.Error())

@@ -5,6 +5,9 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +15,74 @@ import (
 	"github.com/hardkernel/odroid-powermate/example/claude-plugin/mcp-server/internal/powermate"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestForgetPin(t *testing.T) {
+	m := &manager{root: context.Background(), stateDir: t.TempDir()}
+	pin := strings.Repeat("ab", 32)
+	m.savePin("https://192.168.30.6", pin)
+	if got := m.savedPin("192.168.30.6"); got != pin {
+		t.Fatalf("saved pin %q, want %q", got, pin)
+	}
+	if err := m.forgetPin("http://192.168.30.6"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.savedPin("192.168.30.6"); got != "" {
+		t.Fatalf("pin %q left after forget", got)
+	}
+	if err := m.forgetPin("192.168.30.6"); err != nil {
+		t.Fatalf("forgetting a missing pin: %v", err)
+	}
+
+	m.envHost, m.envPin = "192.168.30.7", pin
+	if err := m.forgetPin("192.168.30.7"); err == nil || !strings.Contains(err.Error(), "POWERMATE_TLS_FINGERPRINT") {
+		t.Fatalf("forgetting the environment pin: %v", err)
+	}
+	if _, err := m.connect(context.Background(), "192.168.30.6", pin, false, true); err == nil {
+		t.Fatal("a pin and forget together were accepted")
+	}
+}
+
+// powermate_connect(forget_tls_fingerprint=true) drops the pin only once the PowerMate
+// answered: a failed attempt keeps it for the next HTTPS connection.
+func TestConnectForgetsPinOnSuccess(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login":
+			w.Write([]byte(`{"token":"t0k3n"}`))
+		case "/api/version":
+			w.Write([]byte(`{"version":"v-test"}`))
+		}
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := &manager{root: ctx, stateDir: t.TempDir(), idle: time.Minute}
+	pin := strings.Repeat("ab", 32)
+	m.savePin(host, pin)
+
+	var plainErr *powermate.PlainHTTPError
+	if _, err := m.connect(ctx, host, "", false, false); !errors.As(err, &plainErr) {
+		t.Fatalf("pinned plain HTTP: got %v, want a PlainHTTPError", err)
+	}
+	down := httptest.NewServer(http.NotFoundHandler())
+	downHost := strings.TrimPrefix(down.URL, "http://")
+	down.Close()
+	m.savePin(downHost, pin)
+	if _, err := m.connect(ctx, downHost, "", false, true); err == nil {
+		t.Fatal("connect to a closed port succeeded")
+	}
+	if got := m.savedPin(downHost); got != pin {
+		t.Fatalf("a failed connect dropped the pin: %q", got)
+	}
+
+	if v, err := m.connect(ctx, host, "", false, true); err != nil || v != "v-test" {
+		t.Fatalf("forget: got %q, %v", v, err)
+	}
+	if got := m.savedPin(host); got != "" {
+		t.Fatalf("pin %q left after a successful forget", got)
+	}
+}
 
 func TestUseDeviceWithoutAddress(t *testing.T) {
 	m := &manager{root: context.Background(), stateDir: t.TempDir()}
@@ -40,7 +111,7 @@ func TestUseDeviceWithoutAddress(t *testing.T) {
 	if res := call("powermate_discover"); res.IsError || reached != "powermate_discover" {
 		t.Fatalf("powermate_discover blocked without an address")
 	}
-	if _, err := m.connect(context.Background(), "", "", true); err == nil {
+	if _, err := m.connect(context.Background(), "", "", true, false); err == nil {
 		t.Fatal("empty host accepted")
 	}
 }

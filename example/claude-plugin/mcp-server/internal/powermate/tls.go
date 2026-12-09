@@ -32,6 +32,17 @@ func (e *CertError) Error() string {
 		e.Host, FormatFingerprint(e.Fingerprint), FormatFingerprint(e.Pinned))
 }
 
+// PlainHTTPError means a fingerprint is pinned but the address answers over plain HTTP
+// instead of redirecting to HTTPS: HTTPS was turned off, the settings were reset, or
+// something else answers there. Nothing (password or token) was sent.
+type PlainHTTPError struct {
+	Host string
+}
+
+func (e *PlainHTTPError) Error() string {
+	return fmt.Sprintf("%s answers over plain HTTP, but its HTTPS certificate is pinned: nothing was sent", e.Host)
+}
+
 // NormalizeFingerprint accepts a SHA-256 fingerprint with or without colons or spaces,
 // in either case, and returns it as 64 lowercase hex digits. An empty input stays empty.
 func NormalizeFingerprint(s string) (string, error) {

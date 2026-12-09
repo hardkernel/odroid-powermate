@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -453,6 +454,11 @@ func (m *manager) newClient(host, pin string) (*powermate.Client, error) {
 	if pin == "" {
 		pin = m.savedPin(host)
 	}
+	return m.clientWithPin(host, pin)
+}
+
+// clientWithPin ignores the saved fingerprint; an empty pin checks no certificate.
+func (m *manager) clientWithPin(host, pin string) (*powermate.Client, error) {
 	return powermate.NewClient(host, m.username, m.password,
 		fileTokenStore{path: filepath.Join(m.stateDir, "token-"+sanitize(hostKey(host)))}, pin)
 }
@@ -485,6 +491,26 @@ func (m *manager) savePin(host, pin string) {
 	}
 }
 
+// envPinned refuses to forget a pin that comes from POWERMATE_TLS_FINGERPRINT.
+func (m *manager) envPinned(host string) error {
+	if m.envPin != "" && hostKey(host) == hostKey(m.envHost) {
+		return fmt.Errorf("POWERMATE_TLS_FINGERPRINT pins %s: unset it in the environment instead", hostKey(host))
+	}
+	return nil
+}
+
+// forgetPin removes the fingerprint saved for host, so the next client neither checks
+// the certificate nor refuses plain HTTP. A pin from POWERMATE_TLS_FINGERPRINT stays.
+func (m *manager) forgetPin(host string) error {
+	if err := m.envPinned(host); err != nil {
+		return err
+	}
+	if err := os.Remove(m.pinPath(host)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("forget certificate fingerprint: %w", err)
+	}
+	return nil
+}
+
 // start connects to host without probing it first (used at startup, when the
 // PowerMate may simply not be up yet).
 func (m *manager) start(host, source string) error {
@@ -498,14 +524,24 @@ func (m *manager) start(host, source string) error {
 
 // connect probes host and, if a PowerMate answers, makes it the current device. pin is
 // a certificate fingerprint the user confirmed; it is saved for the device on success.
-func (m *manager) connect(ctx context.Context, host, pin string, save bool) (string, error) {
+// forget connects without the saved fingerprint and removes it on success.
+func (m *manager) connect(ctx context.Context, host, pin string, save, forget bool) (string, error) {
 	// Reconnecting to the current address would throw away the console buffer and
 	// power history for nothing, so keep the device when it still answers.
 	if host == "" {
 		return "", fmt.Errorf("host is empty: ask the user for the PowerMate address")
 	}
+	if forget {
+		if pin != "" {
+			return "", errors.New("give either tls_fingerprint or forget_tls_fingerprint, not both")
+		}
+		if err := m.envPinned(host); err != nil {
+			return "", err
+		}
+	}
 	// The current host is stored as found (http:// or https://); compare the device part.
-	if cur, _ := m.hostInfo(); hostKey(cur) == hostKey(host) && pin == "" {
+	// After forget the current client still holds the old pin, so it is replaced.
+	if cur, _ := m.hostInfo(); hostKey(cur) == hostKey(host) && pin == "" && !forget {
 		probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if v, err := m.current().client.GetVersion(probe); err == nil {
@@ -513,7 +549,11 @@ func (m *manager) connect(ctx context.Context, host, pin string, save bool) (str
 			return v.Version, nil
 		}
 	}
-	client, err := m.newClient(host, pin)
+	newClient := m.newClient
+	if forget {
+		newClient = m.clientWithPin
+	}
+	client, err := newClient(host, pin)
 	if err != nil {
 		return "", err
 	}
@@ -522,6 +562,13 @@ func (m *manager) connect(ctx context.Context, host, pin string, save bool) (str
 	version, err := client.GetVersion(probe)
 	if err != nil {
 		return "", fmt.Errorf("no PowerMate API at %s: %w", host, err)
+	}
+	if forget {
+		// Only now: a failed connect keeps the pin for the next HTTPS one.
+		if err := m.forgetPin(host); err != nil {
+			client.CloseIdleConnections()
+			return "", err
+		}
 	}
 	// Keep the address as found (https:// once the device serves HTTPS), so the next
 	// session goes straight to it.

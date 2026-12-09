@@ -56,6 +56,11 @@ ask it without credentials whether it serves HTTPS and use `https://` from then 
 as it is. Only if the user asks to pin it, pass its SHA-256 (Settings > TLS) as
 `powermate_connect(host=..., tls_fingerprint=...)`; the tools then refuse any other
 certificate for that PowerMate and report it, and you ask the user before pinning a new one.
+A pinned PowerMate that "answers over plain HTTP" is refused too, before the password is
+sent: tell the user, and only if they confirm HTTPS was turned off on purpose or its
+settings were reset, call `powermate_connect(host=..., forget_tls_fingerprint=true)`.
+When "nothing answers HTTPS" at a pinned PowerMate, call `powermate_connect` with its
+address without `https://` to find out whether it now answers over plain HTTP.
 
 ## Cursors
 
