@@ -67,6 +67,7 @@ class OdroidPowerLogger:
 
         With HTTPS on, its port 80 answers every GET with a redirect to https:// on the
         same host. Only that redirect is followed, so the password never goes out in clear.
+        With --fingerprint, plain HTTP is refused: the password would go out in clear.
         """
         if self.scheme == "https":
             return
@@ -83,6 +84,10 @@ class OdroidPowerLogger:
                 print(f"The PowerMate serves HTTPS: using {self.base_url}")
         finally:
             connection.close()
+        if self.fingerprint and self.scheme != "https":
+            raise SystemExit(f"{self.netloc} answers over plain HTTP, but --fingerprint pins its HTTPS "
+                             "certificate: nothing was sent.\nHTTPS may have been turned off or the settings "
+                             "reset, or another machine answers there. Without --fingerprint, plain HTTP is used.")
 
     def make_ssl_context(self):
         """Accepts the PowerMate's certificate as it is, or only the pinned one."""
@@ -227,7 +232,8 @@ async def main():
     parser.add_argument("-o", "--output", help="Path to the output CSV file.")
     parser.add_argument("--fingerprint",
                         help="pin the PowerMate's HTTPS certificate: its SHA-256 fingerprint "
-                             "(Settings > TLS in its web UI), colons optional; any other is refused")
+                             "(Settings > TLS in its web UI), colons optional; any other certificate "
+                             "and plain HTTP are refused")
     args = parser.parse_args()
 
     logger = OdroidPowerLogger(host=args.host, username=args.username, password=args.password,

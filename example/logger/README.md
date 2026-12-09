@@ -103,7 +103,9 @@ python3 logger.py 192.168.1.50 -u admin -p mypassword -o power_log.csv \
     --fingerprint 7D:BC:64:35:...:55:B7
 ```
 
-A certificate that does not match is refused before the password or the token is sent.
+A certificate that does not match is refused before the password or the token is sent, and
+so is a device that answers over plain HTTP (HTTPS turned off or settings reset): run
+without `--fingerprint` to use plain HTTP.
 
 The script will continue to log data until you stop it with `Ctrl+C`.
 
