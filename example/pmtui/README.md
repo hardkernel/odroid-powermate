@@ -177,6 +177,10 @@ HTTPS on are marked `https` and picked with their `https://` address.
 
 The PowerMate's certificate (usually self-signed) is accepted as it is: the traffic is
 encrypted, but which device answers is not checked. To check it, start pmtui with
-`-fingerprint AB:CD:...` (the SHA-256 in Settings > TLS of the PowerMate web UI). It is
-saved in `~/.config/pmtui/known_certs.json`, and a different certificate is then refused
-at login with a `Pin this certificate instead? [y/N]` prompt.
+`-fingerprint AB:CD:...` (the SHA-256 in Settings > TLS of the PowerMate web UI). A
+different certificate is then refused at login with a `Pin this certificate instead? [y/N]`
+prompt; a certificate pinned there is saved in `~/.config/pmtui/known_certs.json`.
+A pinned PowerMate that answers over plain HTTP (HTTPS turned off, settings reset, or
+another machine at its address) is refused before the password is sent, with a
+`Forget the pin and log in over plain HTTP? [y/N]` prompt; the pin is removed only after
+that login succeeds.

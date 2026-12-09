@@ -21,7 +21,7 @@ func run() error {
 	id := flag.String("id", "admin", "PowerMate login username")
 	uart := flag.Bool("uart", false, "Open the UART terminal after login")
 	fingerprint := flag.String("fingerprint", "",
-		"pin the -host PowerMate's HTTPS certificate: its SHA-256 fingerprint (Settings > TLS); any other is refused")
+		"pin the -host PowerMate's HTTPS certificate: its SHA-256 fingerprint (Settings > TLS); any other certificate and plain HTTP are refused")
 	flag.Parse()
 
 	pin, err := NormalizeFingerprint(*fingerprint)

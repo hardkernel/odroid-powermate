@@ -29,6 +29,9 @@ type loginModel struct {
 	// trust is set while the user is asked whether to trust a certificate that is not
 	// the one pinned for this PowerMate.
 	trust *CertError
+	// plain is set while the user is asked whether to forget the pin of a PowerMate
+	// that now answers over plain HTTP.
+	plain *PlainHTTPError
 }
 
 // discoveredMsg carries the result of an mDNS discovery run.
@@ -209,6 +212,9 @@ func (m *loginModel) middleView() string {
 	if m.trust != nil {
 		return m.trustView()
 	}
+	if m.plain != nil {
+		return m.plainView()
+	}
 	return m.discoveryView()
 }
 
@@ -242,6 +248,24 @@ func (m *loginModel) trustView() string {
 		"  "+fp[half:],
 		"Compare it with Settings > TLS in the PowerMate web UI.",
 		warn.Render("Pin this certificate instead? [y/N]"),
+	)
+}
+
+// AskForgetPin shows that a pinned PowerMate answers over plain HTTP and waits for y/N.
+func (m *loginModel) AskForgetPin(err *PlainHTTPError) {
+	m.submitting = false
+	m.plain = err
+	m.status = ""
+}
+
+func (m *loginModel) plainView() string {
+	warn := lipgloss.NewStyle().Foreground(lipgloss.Color("220"))
+	return lipgloss.JoinVertical(lipgloss.Left,
+		warn.Render(m.plain.Host+" answers over plain HTTP,"),
+		warn.Render("but its HTTPS certificate is pinned. Nothing was sent."),
+		"HTTPS may have been turned off or the settings reset,",
+		"or another machine answers at this address.",
+		warn.Render("Forget the pin and log in over plain HTTP? [y/N]"),
 	)
 }
 

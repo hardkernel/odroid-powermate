@@ -54,6 +54,8 @@ type confirmation struct {
 type loginResultMsg struct {
 	client *client
 	err    error
+	// forget is the host whose pin to drop now that it answered over plain HTTP.
+	forget string
 }
 
 type versionResultMsg struct {
@@ -397,8 +399,22 @@ func (t *tui) updateLogin(msg tea.Msg) (tea.Model, tea.Cmd) {
 			t.login.AskTrust(certErr)
 			return t, nil
 		}
+		var plainErr *PlainHTTPError
+		if errors.As(result.err, &plainErr) {
+			t.login.AskForgetPin(plainErr)
+			return t, nil
+		}
 		if result.err != nil {
 			return t, t.login.Failed(result.err)
+		}
+		if result.forget != "" {
+			// Only after the login: a failed one keeps the pin.
+			if err := forgetKnownPin(result.forget); err != nil {
+				return t, t.login.Failed(fmt.Errorf("forget certificate fingerprint: %w", err))
+			}
+			if hostKey(result.forget) == hostKey(t.defaultHost) {
+				t.defaultPin = "" // from -fingerprint
+			}
 		}
 
 		t.client = result.client
@@ -445,6 +461,21 @@ func (t *tui) updateLogin(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return t, t.login.Failed(errors.New("certificate not trusted; login cancelled"))
 		}
 	}
+	if key, ok := msg.(tea.KeyPressMsg); ok && t.login.plain != nil {
+		// Plain HTTP prompt: only an explicit "y" drops the pin.
+		switch key.String() {
+		case "ctrl+c":
+			return t, tea.Quit
+		case "y", "Y":
+			host, username, password := t.login.Credentials()
+			t.login.plain = nil
+			t.login.Begin()
+			return t, t.loginCmdPin(host, username, password, false)
+		default:
+			t.login.plain = nil
+			return t, t.login.Failed(errors.New("pinned PowerMate answers over plain HTTP; login cancelled"))
+		}
+	}
 	if key, ok := msg.(tea.KeyPressMsg); ok {
 		switch key.String() {
 		case "ctrl+c":
@@ -474,11 +505,21 @@ func (t *tui) updateLogin(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (t *tui) loginCmd(host, username, password string) tea.Cmd {
+	return t.loginCmdPin(host, username, password, true)
+}
+
+// loginCmdPin logs in with the pin saved for host when usePin is set; without it, the
+// login checks no certificate and the pin is dropped once the login succeeded.
+func (t *tui) loginCmdPin(host, username, password string, usePin bool) tea.Cmd {
 	ctx := t.ctx
+	defaultHost, defaultPin := t.defaultHost, t.defaultPin
 	return func() tea.Msg {
-		pin := knownPin(host)
-		if pin == "" && hostKey(host) == hostKey(t.defaultHost) {
-			pin = t.defaultPin
+		pin := ""
+		if usePin {
+			pin = knownPin(host)
+			if pin == "" && hostKey(host) == hostKey(defaultHost) {
+				pin = defaultPin
+			}
 		}
 		apiClient, err := newClient(host, username, password, pin)
 		if err != nil {
@@ -488,6 +529,9 @@ func (t *tui) loginCmd(host, username, password string) tea.Cmd {
 		defer cancel()
 		if err := apiClient.Login(requestCtx); err != nil {
 			return loginResultMsg{err: err}
+		}
+		if !usePin {
+			return loginResultMsg{client: apiClient, forget: host}
 		}
 		return loginResultMsg{client: apiClient}
 	}

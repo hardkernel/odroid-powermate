@@ -50,12 +50,28 @@ func knownPin(host string) string {
 }
 
 func saveKnownPin(host, pin string) error {
+	return updateKnownPin(host, pin)
+}
+
+// forgetKnownPin removes the fingerprint saved for host.
+func forgetKnownPin(host string) error {
+	return updateKnownPin(host, "")
+}
+
+func updateKnownPin(host, pin string) error {
 	path, err := certsPath()
 	if err != nil {
 		return err
 	}
 	known := loadKnownCerts()
-	known[hostKey(host)] = pin
+	if pin == "" {
+		if _, ok := known[hostKey(host)]; !ok {
+			return nil
+		}
+		delete(known, hostKey(host))
+	} else {
+		known[hostKey(host)] = pin
+	}
 	data, err := json.MarshalIndent(known, "", "  ")
 	if err != nil {
 		return err
