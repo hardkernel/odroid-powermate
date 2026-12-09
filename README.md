@@ -153,7 +153,8 @@ to `http://`.
   5 seconds resets all settings, HTTPS included (Wi-Fi too); the certificate is kept.
 - The Claude plugin, pmtui and the logger follow the switch on their own (they ask the device without
   credentials whether it serves HTTPS) and accept the device's certificate as it is. Each can pin its
-  SHA-256 fingerprint from Settings > TLS to refuse any other certificate; see their READMEs.
+  SHA-256 fingerprint from Settings > TLS to refuse any other certificate; a pinned client also
+  refuses a device that answers over plain HTTP, before sending the password. See their READMEs.
 - Copying from the terminal (select, then Ctrl+C) uses the browser clipboard, which browsers only
   fully allow over HTTPS.
 
